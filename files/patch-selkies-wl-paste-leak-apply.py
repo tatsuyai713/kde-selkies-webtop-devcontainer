@@ -37,6 +37,16 @@ wayland-1 which selkies streams on).
    wayland-0 (no focus -> no selection), timed out after 2 s and was left
    running. The call now passes '--' before the text, a failed Klipper call is
    logged with gdbus' stderr, and a timed-out wl-copy is killed.
+
+5. Text copied in the desktop arrived on the host mangled (v4.3 fix):
+   gdbus prints the reply as GVariant text, e.g. ('line1\nline2',), and
+   switches to double quotes when the text contains a single quote. The reply
+   was only stripped of a leading (' and trailing ',) so every line break
+   reached the host as a literal backslash-n, and text with a single quote
+   kept the (" ... ",) wrapper as well. _gdbus_string_result() now decodes the
+   reply. In the other direction gdbus parses its argument as GVariant text, so
+   host text that was itself a quoted string lost its quotes and had its
+   escapes interpreted; the text is now passed as a GVariant string literal.
 """
 import glob
 import pathlib
@@ -51,9 +61,21 @@ with open(HANDLER, encoding="utf-8") as f:
     src = f.read()
 
 if "_find_kde_dbus_address" in src and "setClipboardContents" in src and "dbus_addr_bin" in src \
-        and "gdbus: '--' keeps" in src:
-    print("Already patched (v4.2), skipping.")
+        and "gdbus: '--' keeps" in src and "_gdbus_string_result" in src:
+    print("Already patched (v4.3), skipping.")
     sys.exit(0)
+
+if "_find_kde_dbus_address" in src and "setClipboardContents" in src and "dbus_addr_bin" in src \
+        and "gdbus: '--' keeps" in src:
+    # v4.2 applied but not v4.3 (gdbus reply decoding missing) -- restore and reapply
+    bak = HANDLER + ".bak"
+    if os.path.exists(bak):
+        print("v4.2 patch detected without gdbus reply decoding -- restoring from backup for clean v4.3 apply.")
+        shutil.copy(bak, HANDLER)
+        with open(HANDLER, encoding="utf-8") as f:
+            src = f.read()
+    else:
+        sys.exit("ERROR: v4.2 detected but no backup at %s; cannot apply v4.3 cleanly." % bak)
 
 if "_find_kde_dbus_address" in src and "setClipboardContents" in src and "dbus_addr_bin" in src:
     # v4.1 applied but not v4.2 (gdbus '--' guard missing) -- restore and reapply
@@ -159,6 +181,25 @@ NEW_WL_ENV = (
     '        env = os.environ.copy()\n'
     '        env["WAYLAND_DISPLAY"] = "wayland-0"\n'
     '        return env\n'
+    '\n'
+    '    @staticmethod\n'
+    '    def _gdbus_string_result(output):\n'
+    '        """Return the string from a gdbus reply such as (\'a\\nb\',), or None.\n'
+    '\n'
+    '        gdbus prints the reply as GVariant text: line breaks and other\n'
+    '        control characters are backslash escapes, and the quote character\n'
+    '        is " instead of \' when the text contains a single quote. Those\n'
+    '        escapes are the same as in a Python string literal.\n'
+    '        """\n'
+    '        import ast\n'
+    '        output = output.strip()\n'
+    '        if not (output.startswith("(") and output.endswith(",)")):\n'
+    '            return None\n'
+    '        try:\n'
+    '            value = ast.literal_eval(output[1:-2])\n'
+    '        except (ValueError, SyntaxError):\n'
+    '            return None\n'
+    '        return value if isinstance(value, str) else None\n'
 )
 
 if OLD_WL_ENV not in src:
@@ -252,12 +293,8 @@ NEW_READ_CLIPBOARD_WAYLAND = (
     '                                proc_klipper.communicate(), timeout=2.0\n'
     '                            )\n'
     '                            if proc_klipper.returncode == 0 and stdout_klipper:\n'
-    "                                text = stdout_klipper.decode('utf-8', errors='replace').strip()\n"
-    "                                # gdbus output format: ('content',)  or  ('')\n"
-    '                                if text.startswith("(\'") and text.endswith("\',"+ ")"):\n'
-    '                                    text = text[2:-3]\n'
-    "                                elif text in (\"('',)\", \"('')\"):\n"
-    '                                    return None, None\n'
+    '                                text = self._gdbus_string_result(\n'
+    "                                    stdout_klipper.decode('utf-8', errors='replace'))\n"
     '                                if text:\n'
     "                                    return text, 'text/plain'\n"
     '                        except (asyncio.TimeoutError, FileNotFoundError, Exception) as _e:\n'
@@ -287,11 +324,8 @@ NEW_READ_CLIPBOARD_WAYLAND = (
     '                            proc_klipper_bin.communicate(), timeout=2.0\n'
     '                        )\n'
     '                        if proc_klipper_bin.returncode == 0 and stdout_klipper_bin:\n'
-    "                            text_bin = stdout_klipper_bin.decode('utf-8', errors='replace').strip()\n"
-    '                            if text_bin.startswith("(\'") and text_bin.endswith("\',"+ ")"):\n'
-    '                                text_bin = text_bin[2:-3]\n'
-    '                            elif text_bin in ("(\'\')", "(\'\')"):\n'
-    '                                text_bin = ""\n'
+    '                            text_bin = self._gdbus_string_result(\n'
+    "                                stdout_klipper_bin.decode('utf-8', errors='replace'))\n"
     '                            if text_bin:\n'
     "                                return text_bin, 'text/plain'\n"
     '                            # Klipper empty → maybe image, fall through to wl-paste\n'
@@ -410,12 +444,17 @@ NEW_WRITE_CLIPBOARD_WAYLAND = (
     "                            klipper_env['DBUS_SESSION_BUS_ADDRESS'] = dbus_addr\n"
     "                            text_str = input_bytes.decode('utf-8', errors='replace')\n"
     "                            # gdbus: '--' keeps text starting with '-' from being parsed as an option\n"
+    '                            # gdbus parses the argument as GVariant text, so pass a string\n'
+    '                            # literal (JSON string syntax is valid GVariant); raw text that\n'
+    '                            # happens to be quoted would lose its quotes and escapes.\n'
+    '                            import json as _json\n'
+    '                            text_arg = _json.dumps(text_str, ensure_ascii=False)\n'
     '                            proc_klipper = await subprocess.create_subprocess_exec(\n'
     "                                'gdbus', 'call', '--session',\n"
     "                                '--dest', 'org.kde.klipper',\n"
     "                                '--object-path', '/klipper',\n"
     "                                '--method', 'org.kde.klipper.klipper.setClipboardContents',\n"
-    "                                '--', text_str,\n"
+    "                                '--', text_arg,\n"
     '                                stdout=subprocess.DEVNULL,\n'
     '                                stderr=subprocess.PIPE,\n'
     '                                env=klipper_env\n'
@@ -544,5 +583,5 @@ for pyc in glob.glob(
 ):
     pathlib.Path(pyc).unlink(missing_ok=True)
 
-print(f"\nPatch v4.2 applied successfully to {HANDLER}")
+print(f"\nPatch v4.3 applied successfully to {HANDLER}")
 print(f"Backup at {HANDLER}.bak")

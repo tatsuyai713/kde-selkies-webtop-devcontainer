@@ -569,8 +569,11 @@ echo "[svc-selkies] Audio enabled, device: ${SELKIES_AUDIO_DEVICE}"
 # Disable binary (image) clipboard: wl-paste --list-types blocks indefinitely on
 # wayland-0 (KWin) when the clipboard is empty, causing the process to appear as
 # a Wayland app in the KDE taskbar.  Text clipboard works via Klipper D-Bus.
-CMD_OPTS+=(--enable-binary-clipboard=false)
-echo "[svc-selkies] Binary clipboard disabled (text clipboard via Klipper D-Bus)"
+# "|locked" is required: a plain "false" is only the default, and a browser
+# that has the binary clipboard toggle stored as on switches it back on when it
+# connects, which brings the flashing wl-clipboard window back.
+CMD_OPTS+=(--enable-binary-clipboard="false|locked")
+echo "[svc-selkies] Binary clipboard disabled and locked (text clipboard via Klipper D-Bus)"
 
 echo "[svc-selkies] Using selkies with pixelflux (GPU_VENDOR=${GPU_VENDOR}, use-cpu=${USE_CPU:-false})"
 

@@ -75,7 +75,7 @@ ARG TARGETARCH
 # distro Mesa and the libgallium-<version>.so name below have to agree). Pin
 # every Mesa binary of the set, otherwise a newer libglx-mesa0 pulled in by
 # libva-dev conflicts with the pinned mesa-libgallium.
-ARG WSL_VAAPI_MESA_VERSION=25.2.8-0ubuntu0.24.04.4
+ARG WSL_VAAPI_MESA_VERSION=25.2.8-0ubuntu0.24.04.5
 COPY ubuntu-root/usr/local/src/wsl-vaapi-serialize.c /tmp/wsl-vaapi-serialize.c
 COPY pixelflux/test-vaapi-serialize.c /tmp/test-vaapi-serialize.c
 RUN set -eux; \
@@ -365,7 +365,7 @@ ARG TARGETARCH
 # version-locked to the distro libEGL/libgbm/dri loader, so the overlay must
 # be built from exactly the installed version; the session scripts ignore an
 # overlay whose version is not installed.
-ARG WSL_D3D12_MESA_VERSION_2404=25.2.8-0ubuntu0.24.04.4
+ARG WSL_D3D12_MESA_VERSION_2404=25.2.8-0ubuntu0.24.04.5
 ARG WSL_D3D12_MESA_VERSION_2604=26.0.8-1ubuntu0.3
 COPY patches/mesa-d3d12-valid-disabled-pso-state.patch /tmp/mesa-d3d12-valid-disabled-pso-state.patch
 COPY patches/mesa-d3d12-bgrx-srv-format.patch /tmp/mesa-d3d12-bgrx-srv-format.patch
@@ -1119,7 +1119,8 @@ RUN \
   curl --retry 8 --retry-delay 10 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o /usr/share/selkies/www/icon.png \
     https://raw.githubusercontent.com/linuxserver/docker-templates/master/linuxserver.io/img/webtop-logo.png && \
   echo "**** install packages ****" && \
-  add-apt-repository ppa:xtradeb/apps && \
+  echo "**** -n: one apt-get update; on arm64 under QEMU a second update fails re-reading the cached PPA InRelease (getline ENOMEM) ****" && \
+  add-apt-repository -n ppa:xtradeb/apps && \
   apt-get update && \
   KDE_OPTIONAL_PACKAGES="" && \
   if apt-cache show kubuntu-web-shortcuts >/dev/null 2>&1; then \
