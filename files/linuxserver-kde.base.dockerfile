@@ -7,6 +7,19 @@
 # that the Ubuntu rootfs stage falls back to.
 ARG UBUNTU_REL=noble
 
+# Build NVDEC's VA-API interface separately. Keep the compiler out of the runtime.
+FROM ubuntu:24.04 AS nvdec-driver
+ADD --checksum=sha256:f977c789945a2fde4d6b01e3bc526bcf9d4d5e49715a2de1f7ee5994b634229e https://codeload.github.com/elFarto/nvidia-vaapi-driver/tar.gz/c599fb8790d0bdaadf4f695bd52be6ce61962af9 /tmp/nvdriver.tar.gz
+RUN set -eu; mkdir -p /out; \
+    if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends gcc libc6-dev meson ninja-build pkg-config libegl-dev libdrm-dev libva-dev libffmpeg-nvenc-dev; \
+      mkdir /src; tar -xzf /tmp/nvdriver.tar.gz -C /src --strip-components=1; \
+      meson setup /build /src --buildtype=release; ninja -C /build; \
+      install -Dm755 /build/nvidia_drv_video.so /out/usr/lib/x86_64-linux-gnu/dri/nvidia_drv_video.so; \
+      install -Dm644 /src/COPYING /out/usr/share/doc/nvidia-vaapi-driver/copyright; \
+    fi
+
 FROM alpine:3.21 AS alpine-rootfs-stage
 
 ARG S6_OVERLAY_VERSION="3.2.1.0"
@@ -1103,6 +1116,7 @@ VOLUME /config
 # Stage 8: Final webtop image
 ###########################################
 FROM selkies-base
+COPY --from=nvdec-driver /out/ /
 
 # set version label
 ARG VERSION

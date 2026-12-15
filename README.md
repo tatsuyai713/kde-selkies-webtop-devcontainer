@@ -998,3 +998,7 @@ independent of the server-side NVENC encoding.
 > usually preinstalled) and launch the browser with only
 > `--enable-features=AcceleratedVideoDecodeLinuxGL` (no `LIBVA_DRIVER_NAME`,
 > `NVD_BACKEND`, or `VaapiOnNvidiaGPUs`).
+
+### NVIDIA video decoding inside the container
+
+Linux amd64 builds include the NVIDIA VA-API driver. Expose the NVIDIA DRM render node and the video, compute and graphics capabilities through NVIDIA Container Toolkit. Run `check-nvdec video.h264` inside the container with an 8-bit H.264 file to verify decoded frame output. On displays supporting DMA-BUF import, exit Chrome and launch `WEBTOP_NVDEC=1 google-chrome` to request hardware decoding. Check the actual player in `chrome://media-internals` for `kIsPlatformVideoDecoder`. Chrome may still use software decoding on Xvfb without DRI3.

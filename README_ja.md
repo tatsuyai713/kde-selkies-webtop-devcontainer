@@ -960,3 +960,13 @@ LIBVA_DRIVER_NAME=nvidia NVD_BACKEND=direct google-chrome \
 > `intel-media-va-driver`（Intel）または Mesa の VA ドライバ（AMD、通常は導入済み）
 > を入れ、ブラウザは `--enable-features=AcceleratedVideoDecodeLinuxGL` のみで
 > 起動してください（`LIBVA_DRIVER_NAME` / `NVD_BACKEND` / `VaapiOnNvidiaGPUs` は不要）。
+
+### コンテナ内の NVIDIA 動画復号
+
+Linux amd64 のイメージには NVIDIA VA-API ドライバーを同梱します。ホストの NVIDIA Container Toolkit で video、compute、graphics を有効にし、対応する DRM render ノードを渡してください。コンテナ内で次のように、手元の 8 ビット H.264 ファイルを復号して確認できます。
+
+```bash
+check-nvdec video.h264
+```
+
+成功時には NVDEC で復号できた枚数が出ます。Chrome でも試す場合は、DMA-BUF の描画に対応したディスプレイで Chrome をすべて終了し、`WEBTOP_NVDEC=1 google-chrome` で起動します。`chrome://media-internals` の実際の再生項目で `kIsPlatformVideoDecoder` を確認してください。DRI3 が使えない Xvfb では、コマンドの復号に成功しても Chrome が CPU 復号を選ぶことがあります。

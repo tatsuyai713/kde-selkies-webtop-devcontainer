@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Exercise the hardware-only path and require decoded frames in host memory.
+set -euo pipefail
+if (( $# != 1 )); then echo "Usage: check-nvdec VIDEO" >&2; exit 2; fi
+export LIBVA_DRIVER_NAME=nvidia NVD_BACKEND=direct
+for node in /dev/dri/renderD*; do
+  [[ -c $node && $(cat "/sys/class/drm/${node##*/}/device/vendor") == 0x10de ]] || continue
+  profile=$(vainfo --display drm --device "$node")
+  grep -E 'Driver version|H264' <<<"$profile"
+  grep -q 'NVDEC' <<<"$profile" || exit 1
+  # Use a VA surface as the filter input so software fallback cannot pass.
+  ffmpeg -nostdin -v error -xerror -hwaccel vaapi -hwaccel_device "$node" \
+    -hwaccel_output_format vaapi -i "$1" -map 0:v:0 -vf hwdownload,format=nv12 \
+    -progress pipe:1 -f null - | awk -F= '/^frame=/{n=$2} END {print "NVDEC frames=" n; exit !(n>0)}'
+  exit
+done
+echo "No NVIDIA DRM render node available" >&2
+exit 1

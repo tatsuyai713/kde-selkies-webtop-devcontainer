@@ -109,6 +109,13 @@ else
   fi
 fi
 
+# NVIDIA VA-API is independent of Selkies NVENC. Opt in on displays
+# that can import DMA-BUF video frames. Keep the WSL driver selection.
+if [[ ${WEBTOP_NVDEC:-0} == 1 && ${WSL_ENVIRONMENT:-false} != true &&
+      -c /dev/nvidiactl && -f /usr/lib/x86_64-linux-gnu/dri/nvidia_drv_video.so ]]; then
+  export NVD_BACKEND=direct LIBVA_DRIVER_NAME=nvidia
+  GPU_FLAGS+=(--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks)
+fi
 EXTRA_FLAGS=(${CHROME_EXTRA_FLAGS:-})
 # Chrome's own sandbox instead of --no-sandbox. Its layer 1 is either
 # unprivileged user namespaces or the setuid helper shipped next to the binary
