@@ -1,8 +1,8 @@
 --- src/gallium/drivers/d3d12/d3d12_bufmgr.h.orig
 +++ src/gallium/drivers/d3d12/d3d12_bufmgr.h
-@@ -69,6 +69,12 @@
-    int64_t last_used_timestamp;
+@@ -70,6 +70,12 @@
     uint64_t last_used_fence;
+    uint64_t last_used_periodic_notification_index;
     enum d3d12_residency_status residency_status;
 +
 +   /* Plain committed textures go back into the screen's texture cache when
@@ -13,7 +13,7 @@
     uint16_t local_needs_resolve_state;
  
     unsigned local_context_state_mask;
-@@ -151,6 +157,23 @@
+@@ -152,6 +158,23 @@
  void
  d3d12_bo_unreference(struct d3d12_bo *bo);
  
@@ -39,7 +39,7 @@
  
 --- src/gallium/drivers/d3d12/d3d12_bufmgr.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_bufmgr.cpp
-@@ -76,6 +76,155 @@
+@@ -78,6 +78,155 @@
        describe_direct_bo(buf, ptr);
  }
  
@@ -195,7 +195,7 @@
  struct d3d12_bo *
  d3d12_bo_wrap_res(struct d3d12_screen *screen, ID3D12Resource *res, enum d3d12_residency_status residency)
  {
-@@ -201,9 +350,11 @@
+@@ -211,9 +360,11 @@
  
        mtx_unlock(&bo->screen->submit_mutex);
  
@@ -212,8 +212,8 @@
        while (mask) {
 --- src/gallium/drivers/d3d12/d3d12_screen.h.orig
 +++ src/gallium/drivers/d3d12/d3d12_screen.h
-@@ -87,6 +87,11 @@
-    uint64_t fence_value;
+@@ -91,6 +91,11 @@
+    struct list_head pending_free_list;
  
     struct list_head residency_list;
 +
@@ -226,7 +226,7 @@
     unsigned num_evictions;
 --- src/gallium/drivers/d3d12/d3d12_screen.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_screen.cpp
-@@ -638,6 +638,7 @@
+@@ -644,6 +644,7 @@
        screen->bufmgr->destroy(screen->bufmgr);
        screen->bufmgr = nullptr;
     }
@@ -234,15 +234,15 @@
     d3d12_deinit_residency(screen);
     if (screen->fence) {
        screen->fence->Release();
-@@ -662,6 +663,7 @@
+@@ -672,6 +673,7 @@
  {
     slab_destroy_parent(&screen->transfer_pool);
     mtx_destroy(&screen->submit_mutex);
 +   mtx_destroy(&screen->texture_cache_mutex);
+    mtx_destroy(&screen->pending_free_lock);
     mtx_destroy(&screen->descriptor_pool_mutex);
  
- #ifdef HAVE_GALLIUM_D3D12_GRAPHICS
-@@ -1270,6 +1272,11 @@
+@@ -1381,6 +1383,11 @@
        screen->adapter_luid = *adapter_luid;
     mtx_init(&screen->descriptor_pool_mutex, mtx_plain);
     mtx_init(&screen->submit_mutex, mtx_plain);
@@ -251,12 +251,12 @@
 +   screen->texture_cache_bytes = 0;
 +   screen->texture_cache_usecs =
 +      (int64_t)CLAMP(debug_get_num_option("D3D12_TEXTURE_CACHE_MS", 30000), 0, 600000) * 1000;
+    mtx_init(&screen->pending_free_lock, mtx_plain);
+    list_inithead(&screen->pending_free_list);
  
-    list_inithead(&screen->context_list);
-    screen->context_id_count = 16;
 --- src/gallium/drivers/d3d12/d3d12_resource.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_resource.cpp
-@@ -201,7 +201,7 @@
+@@ -209,7 +209,7 @@
               ID3D12Heap *heap,
               uint64_t placed_offset)
  {
@@ -265,7 +265,7 @@
  
     res->mip_levels = templ->last_level + 1;
     res->dxgi_format = d3d12_get_format(templ->format);
-@@ -310,6 +310,28 @@
+@@ -322,6 +322,28 @@
  
     HRESULT hres = E_FAIL;
     enum d3d12_residency_status init_residency;
@@ -291,10 +291,10 @@
 +   if (!cacheable && getenv("D3D12_TEXTURE_CACHE_DEBUG") && templ->target != PIPE_BUFFER)
 +      fprintf(stderr, "[texcache] NOCACHE create %ux%u fmt=%u bind=%x heap=%d\n", templ->width0, templ->height0, (unsigned)templ->format, templ->bind, heap != nullptr);
 +
+    do {
  #ifndef _GAMING_XBOX
  
-    if (heap && screen->max_feature_level == D3D_FEATURE_LEVEL_1_0_GENERIC) {
-@@ -324,7 +346,9 @@
+@@ -337,7 +359,9 @@
        }
     }
  
@@ -305,7 +305,7 @@
        D3D12_RESOURCE_DESC1 desc1 = {
           desc.Dimension,
           desc.Alignment,
-@@ -424,6 +448,21 @@
+@@ -438,6 +462,21 @@
     }
  
     res->bo = d3d12_bo_wrap_res(screen, d3d12_res, init_residency);

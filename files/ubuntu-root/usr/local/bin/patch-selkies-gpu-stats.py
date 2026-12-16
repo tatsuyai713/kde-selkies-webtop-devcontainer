@@ -35,6 +35,8 @@ FIX:
 2. Elsewhere: run GPUtil.getGPUs() in a worker thread (asyncio.to_thread) so
    the event loop keeps sending while nvidia-smi runs, and wait at least
    three times as long as the last query took (capped at 10 s).
+3. Track monitors in each ws_handler invocation and cancel them before
+   display teardown, even if another client has already reconnected.
 """
 
 import glob
@@ -61,6 +63,48 @@ def replace_exact(content, name, old, new, expected):
     return content.replace(old, new)
 
 
+def scoped_monitors(source):
+    marker = "        # Connection-scoped Selkies monitors"
+    if marker in source:
+        return source
+    handler = source.index("    async def ws_handler(")
+    start = source.index("        self._shared_stats_ws = {}", handler)
+    end = source.index("        pulse = None\n        try:\n", start)
+    cleanup = source.index('            if "_stats_sender_task_ws" in locals():', end)
+    after = source.index("            if (\n                self._frame_backpressure_task", cleanup)
+    for name in ("stats_sender", "system_monitor", "network_monitor", "gpu_monitor"):
+        var = f"_{name}_task_ws"
+        if source[start:end].count(f"self.{var} = asyncio.create_task(") != 1 or \
+                f'locals()["{var}"]' not in source[cleanup:after]:
+            raise ValueError(f"Unrecognized Selkies monitor: {var}")
+    body = source[end:cleanup]
+    before, rest = body.split("        finally:\n            self.last_start_video_request_times.pop(websocket, None)")
+    # The GPU collector already checks for devices. Do not query twice on connect.
+    result = source[:start] + marker + """
+        stats = {}
+        monitors = []
+        pulse = None
+        try:
+            monitors.append(asyncio.create_task(_collect_system_stats_ws(stats)))
+            if _selkies_gpu_stats_enabled():
+                gpu_id = getattr(self.app, "gpu_id", GPU_ID_DEFAULT)
+                monitors.append(asyncio.create_task(_collect_gpu_stats_ws(stats, gpu_id=gpu_id)))
+            monitors.append(asyncio.create_task(_send_stats_periodically_ws(websocket, stats)))
+            monitors.append(asyncio.create_task(_collect_network_stats_ws(stats, self)))
+""" + before.split("        try:\n", 1)[1] + """        finally:
+            for monitor in monitors:
+                monitor.cancel()
+            for outcome in await asyncio.gather(*monitors, return_exceptions=True):
+                if isinstance(outcome, Exception):
+                    data_logger.error("Selkies monitor failed: %r", outcome)
+            self.last_start_video_request_times.pop(websocket, None)""" + rest + source[after:]
+    for attr in ("_system_monitor_task_ws", "_gpu_monitor_task_ws", "_stats_sender_task_ws", "_shared_stats_ws"):
+        initial = "{}" if attr == "_shared_stats_ws" else "None"
+        result = result.replace(f"        self.{attr} = {initial}\n", "", 1)
+    compile(result, "selkies.py", "exec")
+    return result
+
+
 def main():
     path = find_selkies_py()
     if not path:
@@ -68,25 +112,25 @@ def main():
         return
     with open(path, encoding="utf-8") as f:
         content = f.read()
-    if MARKER in content:
+    if "# Connection-scoped Selkies monitors" in content:
         print(f"patch-selkies-gpu-stats: already patched: {path}")
         return
-    if "GPUtil.getGPUs()" not in content:
+    if MARKER not in content and "GPUtil.getGPUs()" not in content:
         print("patch-selkies-gpu-stats: GPUtil.getGPUs() not used; nothing to patch")
         return
 
     print(f"patch-selkies-gpu-stats: patching {path}")
+    if MARKER not in content:
+        content = install_gpu_policy(content)
+    content = scoped_monitors(content)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    for pyc in glob.glob(os.path.join(os.path.dirname(path), "__pycache__", "selkies.*.pyc")):
+        os.remove(pyc)
+    print("patch-selkies-gpu-stats: done")
 
-    # Client connect: decide whether to start the GPU monitor.
-    content = replace_exact(
-        content,
-        "connect-time GPU probe",
-        "        if GPUtil.getGPUs():\n"
-        "            self._gpu_monitor_task_ws = asyncio.create_task(\n",
-        f"        if _selkies_gpu_stats_enabled() and await asyncio.to_thread(GPUtil.getGPUs):  {MARKER}\n"
-        "            self._gpu_monitor_task_ws = asyncio.create_task(\n",
-        1,
-    )
+
+def install_gpu_policy(content):
 
     # Monitor start-up probe.
     content = replace_exact(
@@ -163,11 +207,7 @@ def main():
     if "\nimport time\n" not in content and "\nimport time " not in content:
         raise SystemExit("patch-selkies-gpu-stats: selkies.py does not import time")
 
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
-    for pyc in glob.glob(os.path.join(os.path.dirname(path), "__pycache__", "selkies.*.pyc")):
-        os.remove(pyc)
-    print("patch-selkies-gpu-stats: done")
+    return content
 
 
 if __name__ == "__main__":

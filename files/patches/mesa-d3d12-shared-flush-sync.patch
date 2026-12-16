@@ -1,7 +1,7 @@
 --- src/gallium/drivers/d3d12/d3d12_bufmgr.h.orig
 +++ src/gallium/drivers/d3d12/d3d12_bufmgr.h
-@@ -79,6 +79,11 @@
-    uint64_t last_used_fence;
+@@ -80,6 +80,11 @@
+    uint64_t last_used_periodic_notification_index;
     enum d3d12_residency_status residency_status;
  
 +   /* Another process (or another device in this one) can reach this memory:
@@ -14,7 +14,7 @@
  
 --- src/gallium/drivers/d3d12/d3d12_batch.h.orig
 +++ src/gallium/drivers/d3d12/d3d12_batch.h
-@@ -59,6 +59,8 @@
+@@ -63,6 +63,8 @@
     struct d3d12_descriptor_heap *sampler_heap;
     struct d3d12_descriptor_heap *view_heap;
     bool has_errors;
@@ -25,7 +25,7 @@
     uint64_t submit_id;
 --- src/gallium/drivers/d3d12/d3d12_batch.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_batch.cpp
-@@ -233,6 +233,7 @@
+@@ -253,6 +253,7 @@
  {
     struct d3d12_screen *screen = d3d12_screen(ctx->base.screen);
     d3d12_reset_batch(ctx, batch, OS_TIMEOUT_INFINITE);
@@ -33,7 +33,7 @@
  
     /* Create or reset global command list */
     if (ctx->cmdlist) {
-@@ -393,6 +394,8 @@
+@@ -482,6 +483,8 @@
     uint8_t*state = d3d12_batch_acquire_reference(batch, res->bo);
  
     uint8_t new_data = write ? batch_bo_reference_written : batch_bo_reference_read;
@@ -44,7 +44,7 @@
  }
 --- src/gallium/drivers/d3d12/d3d12_resource.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_resource.cpp
-@@ -478,6 +478,7 @@
+@@ -492,6 +492,7 @@
        return false;
     }
     res->bo->pool_block = pool_block;
@@ -52,7 +52,7 @@
     if (cacheable) {
        res->bo->texture_cacheable = true;
        res->bo->texture_cache_desc = desc;
-@@ -864,6 +865,8 @@
+@@ -882,6 +883,8 @@
     if (!res->bo) {
        res->bo = d3d12_bo_wrap_res(screen, d3d12_res, d3d12_permanently_resident);
     }
@@ -61,7 +61,7 @@
     init_valid_range(res);
  
     threaded_resource_init(&res->base.b, false);
-@@ -912,6 +915,8 @@
+@@ -930,6 +933,8 @@
  #endif
        handle->format = pres->format;
        handle->modifier = ~0ull;
@@ -72,7 +72,7 @@
     default:
 --- src/gallium/drivers/d3d12/d3d12_context_common.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_context_common.cpp
-@@ -191,6 +191,28 @@
+@@ -202,6 +202,28 @@
     struct d3d12_context *ctx = d3d12_context(pipe);
     struct d3d12_batch *batch = d3d12_current_batch(ctx);
  
@@ -101,15 +101,13 @@
     bool flushed = d3d12_flush_cmdlist(ctx);
  
     if (fence) {
-@@ -199,6 +221,11 @@
+@@ -210,4 +232,9 @@
        else
           *fence = (pipe_fence_handle *)d3d12_create_fence(d3d12_screen(ctx->base.screen), false);
-    }
++   }
 +
 +   if (wait_for_shared) {
 +      d3d12_foreach_submitted_batch(ctx, old_batch)
 +         d3d12_reset_batch(ctx, old_batch, OS_TIMEOUT_INFINITE);
-+   }
+    }
  }
- 
- static void

@@ -320,7 +320,7 @@ COPY ubuntu-root/ /
 # KWin's PSO with E_INVALIDARG, after which Mesa terminates kwin_x11; plus the
 # BGRX SRV format fix.
 #
-# 26.04 (Mesa 26.0.8): on the Wayland desktop every damaged wl_shm surface is
+# 26.04 (Mesa 26.2.4): on the Wayland desktop every damaged wl_shm surface is
 # uploaded by KWin with glTexSubImage2D and every frame is read back by
 # pixelflux with glReadPixels. Upstream creates a temporary texture and a
 # staging buffer for each of those calls, and on WSL each creation is a
@@ -379,7 +379,26 @@ ARG TARGETARCH
 # be built from exactly the installed version; the session scripts ignore an
 # overlay whose version is not installed.
 ARG WSL_D3D12_MESA_VERSION_2404=25.2.8-0ubuntu0.24.04.5
-ARG WSL_D3D12_MESA_VERSION_2604=26.0.8-1ubuntu0.3
+ARG WSL_D3D12_MESA_VERSION_2604=auto
+# Cache the toolchain and matching distro sources separately from local changes.
+RUN set -eux; \
+  case "${TARGETARCH}:$(. /etc/os-release && printf '%s' "$VERSION_ID")" in \
+    amd64:24.04) version="$WSL_D3D12_MESA_VERSION_2404" ;; \
+    amd64:26.04) version="$WSL_D3D12_MESA_VERSION_2604" ;; \
+    *) exit 0 ;; \
+  esac; \
+  if [ -n "$version" ]; then \
+    apt-get update; \
+    if [ "$version" = auto ]; then \
+      version="$(LC_ALL=C apt-cache policy mesa-libgallium | awk '/Candidate:/ {print $2; exit}')"; \
+      test -n "$version" && test "$version" != '(none)' || exit 1; \
+    fi; \
+    mkdir -p /tmp/mesa-build && cd /tmp/mesa-build; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends devscripts dpkg-dev; \
+    apt-get source "mesa=$version"; \
+    DEBIAN_FRONTEND=noninteractive apt-get build-dep -y "mesa=$version"; \
+  fi
+
 COPY patches/mesa-d3d12-valid-disabled-pso-state.patch /tmp/mesa-d3d12-valid-disabled-pso-state.patch
 COPY patches/mesa-d3d12-bgrx-srv-format.patch /tmp/mesa-d3d12-bgrx-srv-format.patch
 COPY patches/mesa-d3d12-texture-upload-ring.patch /tmp/mesa-d3d12-texture-upload-ring.patch
@@ -402,13 +421,8 @@ RUN set -eux; \
            mesa_drivers=d3d12,llvmpipe,softpipe ;; \
   esac; \
   if [ "${TARGETARCH}" = "amd64" ] && [ -n "${mesa_version}" ]; then \
-    apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      devscripts dpkg-dev; \
-    DEBIAN_FRONTEND=noninteractive apt-get build-dep -y mesa; \
-    mkdir -p /tmp/mesa-build && cd /tmp/mesa-build; \
-    apt-get source "mesa=${mesa_version}"; \
-    cd mesa-*; \
+    cd /tmp/mesa-build/mesa-*/; \
+    mesa_version="$(dpkg-parsechangelog -S Version)"; \
     for p in ${mesa_patches}; do patch -p0 < "/tmp/${p}"; done; \
     DEB_BUILD_OPTIONS=nocheck debian/rules override_dh_auto_configure; \
     mesa_build_dir="$(find . -maxdepth 1 -type d -name 'obj-*' -print -quit)"; \
@@ -715,7 +729,6 @@ RUN \
     rm -rf /var/lib/apt/lists/*; \
   fi && \
   python3 -m venv --system-site-packages /opt/selkies-env && \
-  export PKG_CONFIG_PATH="/usr/local/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/pkgconfig:/usr/lib/pkgconfig" && \
   echo "**** install python-xlib 0.33 from PyPI (the selkies fork was deleted) ****" && \
   /opt/selkies-env/bin/pip install "python-xlib==0.33" && \
   XLIB_RANDR="$(/opt/selkies-env/bin/python3 -c 'import Xlib.ext.randr as m; print(m.__file__)')" && \
@@ -724,13 +737,15 @@ RUN \
   { grep -q '^from Xlib\.error import XError' "${XLIB_RANDR}" || \
     sed -i 's/^\(from Xlib\.protocol import rq\)\(\r\{0,1\}\)$/\1\2\nfrom Xlib.error import XError\2/' "${XLIB_RANDR}"; } && \
   sed -i 's/^class \(BadRR[A-Za-z]*Error\)(Exception): pass\(\r\{0,1\}\)$/class \1(XError): pass\2/' "${XLIB_RANDR}" && \
-  /opt/selkies-env/bin/python3 -c 'from Xlib.ext import randr; from Xlib.error import XError; assert all(issubclass(c, XError) for c in (randr.BadRROutputError, randr.BadRRCrtcError, randr.BadRRModeError)); from Xlib import display, X, XK; from Xlib.ext import xfixes, xtest' && \
-  # pcmflux 1.x and pixelflux 1.x were removed from PyPI (only 2.x remains, with
-  # wheels for every CPython/arch used here). pcmflux 2.0.0 is used on every
-  # release through patch-selkies-pcmflux2.py (applied below with the other
-  # selkies patches). The pixelflux wheels vendored in pixelflux/ are offered to
-  # pip through --find-links so the pixelflux constraints resolve without PyPI.
-  PIP_LINKS="--find-links /tmp/pixelflux" && \
+  /opt/selkies-env/bin/python3 -c 'from Xlib.ext import randr; from Xlib.error import XError; assert all(issubclass(c, XError) for c in (randr.BadRROutputError, randr.BadRRCrtcError, randr.BadRRModeError)); from Xlib import display, X, XK; from Xlib.ext import xfixes, xtest'
+
+# Cache the FFmpeg build independently of Python wheel selection.
+# PyPI removed both 2.0.0 releases. Keep the custom amd64 capture wheels.
+RUN cd "/tmp/selkies-${SELKIES_COMMIT}" && \
+  export PKG_CONFIG_PATH="/usr/local/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/pkgconfig:/usr/lib/pkgconfig" && \
+  UBUNTU_VERSION="$(. /etc/os-release && echo "${VERSION_ID}")" && \
+  PIXEL_VERSION=2.0.0 && \
+  if [ "$(dpkg --print-architecture)" = arm64 ]; then PIXEL_VERSION=2.2.3; fi && \
   if [ "${UBUNTU_VERSION}" = "22.04" ]; then \
     if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
       # pixelflux 1.6.0 only exists as the vendored x86_64 wheel; arm64 keeps
@@ -738,21 +753,16 @@ RUN \
       curl -fL --retry 3 -o /tmp/pixelflux/pixelflux-1.4.7-cp310-cp310-manylinux_2_28_aarch64.whl \
         "https://files.pythonhosted.org/packages/4f/6e/832ed1b22373e0a1b80826b5dab8d38634a7f4db2bf7254b0aaea4dfe928/pixelflux-1.4.7-cp310-cp310-manylinux_2_28_aarch64.whl" && \
       echo "650ba1dbfafceb8b64ebdbee7e935928a705c341e7bc2336b6c9942bc4b7bcd3  /tmp/pixelflux/pixelflux-1.4.7-cp310-cp310-manylinux_2_28_aarch64.whl" | sha256sum -c - && \
-      printf '%s\n' "av==14.4.0" "pcmflux==2.0.0" "pixelflux==1.4.7" > /tmp/selkies-constraints.txt; \
+      PIXEL_VERSION=1.4.7; \
     else \
-      printf '%s\n' "av==14.4.0" "pcmflux==2.0.0" "pixelflux==1.6.0" > /tmp/selkies-constraints.txt; \
+      PIXEL_VERSION=1.6.0; \
     fi; \
-    /opt/selkies-env/bin/pip install -c /tmp/selkies-constraints.txt ${PIP_LINKS} .; \
-  elif [ "${UBUNTU_VERSION}" = "24.04" ]; then \
-    # pixelflux 2.0 (NVENC on X11 and Wayland) via patch-selkies-pixelflux2.py
-    printf '%s\n' "av==14.4.0" "pcmflux==2.0.0" "pixelflux==2.0.0" > /tmp/selkies-constraints.txt; \
-    /opt/selkies-env/bin/pip install -c /tmp/selkies-constraints.txt ${PIP_LINKS} .; \
-  else \
-    # pixelflux 2.0 is used via the patch-selkies-pixelflux2.py compatibility
-    # layer to get NVENC on Wayland.
-    printf '%s\n' "pcmflux==2.0.0" "pixelflux==2.0.0" > /tmp/selkies-constraints.txt; \
-    /opt/selkies-env/bin/pip install -c /tmp/selkies-constraints.txt ${PIP_LINKS} .; \
   fi && \
+  printf '%s\n' "pcmflux==2.2.1" "pixelflux==${PIXEL_VERSION}" > /tmp/selkies-constraints.txt && \
+  if [ "${UBUNTU_VERSION}" != "26.04" ]; then \
+    echo "av==14.4.0" >> /tmp/selkies-constraints.txt; \
+  fi && \
+  /opt/selkies-env/bin/pip install -c /tmp/selkies-constraints.txt --find-links /tmp/pixelflux . && \
   /opt/selkies-env/bin/pip install setuptools && \
   if [ "$(dpkg --print-architecture)" = "amd64" ] && [ "${UBUNTU_VERSION}" = "22.04" ]; then \
     PIXELFLUX_WHL="/tmp/pixelflux/pixelflux-1.6.0-cp310-cp310-linux_x86_64.whl" && \
@@ -1101,13 +1111,13 @@ RUN if [ -f /usr/local/bin/patch-selkies-wayland-keymap.py ]; then \
       /opt/selkies-env/bin/python3 /usr/local/bin/patch-selkies-wayland-keymap.py; \
     fi
 
-# Keep the GPU statistics query (GPUtil -> nvidia-smi, about 3 s per call on
-# WSL2) out of the asyncio event loop that sends every video/audio chunk; it
-# froze the stream for seconds at a time on NVIDIA WSL sessions.
-RUN if [ -f /usr/local/bin/patch-selkies-gpu-stats.py ]; then \
-      chmod +x /usr/local/bin/patch-selkies-gpu-stats.py && \
-      /opt/selkies-env/bin/python3 /usr/local/bin/patch-selkies-gpu-stats.py; \
-    fi
+# Connection-scoped monitors belong to the shared image. GPU polling
+# is opt-in and independent of NVENC/NVDEC.
+COPY --chmod=755 ubuntu-root/usr/local/bin/patch-selkies-gpu-stats.py /usr/local/bin/patch-selkies-gpu-stats.py
+RUN /opt/selkies-env/bin/python3 /usr/local/bin/patch-selkies-gpu-stats.py && \
+    grep -q 'Connection-scoped Selkies monitors' /opt/selkies-env/lib/python*/site-packages/selkies/selkies.py
+ENV SELKIES_GPU_STATS=false
+LABEL io.webtop.selkies.monitors="connection"
 
 # ports and volumes
 EXPOSE 3000 3001

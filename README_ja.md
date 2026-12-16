@@ -968,6 +968,10 @@ LIBVA_DRIVER_NAME=nvidia NVD_BACKEND=direct google-chrome \
 > を入れ、ブラウザは `--enable-features=AcceleratedVideoDecodeLinuxGL` のみで
 > 起動してください（`LIBVA_DRIVER_NAME` / `NVD_BACKEND` / `VaapiOnNvidiaGPUs` は不要）。
 
+### 再接続後に GPU 監視が残る場合
+
+共通 Base を更新してからユーザーイメージを作り直すと、 Selkies の接続ごとにシステム・GPU・ネットワーク監視と統計送信を終了する修正が適用されます。GPU 使用率の監視は既定で無効です。Linux で表示するにはコンテナの環境変数に `SELKIES_GPU_STATS=true` を指定できます。NVENC と NVDEC は独立して動作します。
+
 ### コンテナ内の NVIDIA 動画復号
 
 Linux amd64 のイメージには NVIDIA VA-API ドライバーを同梱します。ホストの NVIDIA Container Toolkit で video、compute、graphics を有効にし、対応する DRM render ノードを渡してください。コンテナ内で次のように、手元の 8 ビット H.264 ファイルを復号して確認できます。

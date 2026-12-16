@@ -18,15 +18,15 @@
     struct d3d12_screen *screen;
 @@ -70,6 +79,9 @@
     uint64_t last_used_fence;
+    uint64_t last_used_periodic_notification_index;
     enum d3d12_residency_status residency_status;
- 
++
 +   /* Set when the texture lives in one of the screen's texture heaps. */
 +   struct d3d12_texture_pool_block pool_block;
-+
+
     /* Plain committed textures go back into the screen's texture cache when
      * the last reference is dropped (see d3d12_texture_cache_take). */
-    bool texture_cacheable;
-@@ -169,7 +181,29 @@
+@@ -170,7 +182,29 @@
  d3d12_texture_cache_take(struct d3d12_screen *screen,
                           const D3D12_RESOURCE_DESC *desc, uint32_t format,
                           struct d3d12_resource_state *state, bool *has_state,
@@ -59,15 +59,15 @@
  d3d12_texture_cache_flush(struct d3d12_screen *screen);
 --- src/gallium/drivers/d3d12/d3d12_bufmgr.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_bufmgr.cpp
-@@ -31,6 +31,7 @@
- 
+@@ -33,6 +33,7 @@
  #include "util/format/u_format.h"
+ #include "util/set.h"
  #include "util/u_memory.h"
 +#include "util/vma.h"
  
  #include <dxguids/dxguids.h>
  
-@@ -76,8 +77,131 @@
+@@ -78,8 +79,131 @@
        describe_direct_bo(buf, ptr);
  }
  
@@ -199,7 +199,7 @@
     ID3D12Resource *res;
     D3D12_RESOURCE_DESC desc;
     uint32_t format;
-@@ -111,6 +235,7 @@
+@@ -113,6 +237,7 @@
     if (tex->has_state)
        d3d12_resource_state_cleanup(&tex->state);
     tex->res->Release();
@@ -207,7 +207,7 @@
     FREE(tex);
  }
  
-@@ -141,7 +266,8 @@
+@@ -143,7 +268,8 @@
  d3d12_texture_cache_take(struct d3d12_screen *screen,
                           const D3D12_RESOURCE_DESC *desc, uint32_t format,
                           struct d3d12_resource_state *state, bool *has_state,
@@ -217,7 +217,7 @@
  {
     if (screen->texture_cache_usecs <= 0)
        return nullptr;
-@@ -161,6 +287,7 @@
+@@ -163,6 +289,7 @@
        *state = tex->state;
        *has_state = tex->has_state;
        *residency = tex->residency;
@@ -225,7 +225,7 @@
        FREE(tex);
        break;
     }
-@@ -189,6 +316,24 @@
+@@ -191,6 +318,24 @@
     texture_cache_release_list(&to_release);
  }
  
@@ -250,7 +250,7 @@
  /* Takes over bo->res and its tracked state. Returns false if the bo must be
   * destroyed the normal way. */
  static bool
-@@ -198,7 +343,7 @@
+@@ -200,7 +345,7 @@
     TEXCACHE_DBG("put  cacheable=%d res=%p %ux%u residency=%d size=%u\n", bo->texture_cacheable, (void*)bo->res,
                  (unsigned)bo->texture_cache_desc.Width, (unsigned)bo->texture_cache_desc.Height, (int)bo->residency_status, (unsigned)bo->estimated_size);
     if (!bo->texture_cacheable || !bo->res || screen->texture_cache_usecs <= 0 ||
@@ -259,7 +259,7 @@
         bo->estimated_size > texture_cache_max_bytes / 4)
        return false;
  
-@@ -206,6 +351,8 @@
+@@ -208,6 +353,8 @@
     if (!tex)
        return false;
     tex->res = bo->res;
@@ -268,10 +268,11 @@
     tex->desc = bo->texture_cache_desc;
     tex->format = bo->texture_cache_format;
     tex->has_state = bo->global_state.subresource_states != nullptr;
-@@ -290,7 +437,30 @@
+@@ -292,8 +439,31 @@
     enum d3d12_residency_status init_residency = screen->support_create_not_resident ?
        d3d12_evicted : d3d12_resident;
  
++   d3d12_screen_reclaim_completed(screen);
 +   /* Place the buffer into one of the screen's heaps: no GPU memory allocation. */
 +   {
 +      ID3D12Heap *pool_heap = nullptr;
@@ -293,13 +294,14 @@
 +   }
 +
     D3D12_HEAP_PROPERTIES heap_pris = GetCustomHeapProperties(dev, heap_type);
+-   d3d12_screen_reclaim_completed(screen);
 +   if (getenv("D3D12_TEXTURE_CACHE_DEBUG"))
 +      fprintf(stderr, "[texcache] buffer create %llu bytes heap_type=%d\n",
 +              (unsigned long long)size, (int)heap_type);
-    HRESULT hres = dev->CreateCommittedResource(&heap_pris,
-                                                heap_flags,
-                                                &res_desc,
-@@ -354,6 +524,7 @@
+    HRESULT hres;
+    do {
+       hres = dev->CreateCommittedResource(&heap_pris,
+@@ -364,6 +534,7 @@
           d3d12_resource_state_cleanup(&bo->global_state);
           if (bo->res)
              bo->res->Release();
@@ -309,7 +311,7 @@
        uint64_t mask = bo->local_context_state_mask;
 --- src/gallium/drivers/d3d12/d3d12_screen.h.orig
 +++ src/gallium/drivers/d3d12/d3d12_screen.h
-@@ -92,6 +92,15 @@
+@@ -96,6 +96,15 @@
     struct list_head texture_cache;
     uint64_t texture_cache_bytes;
     int64_t texture_cache_usecs;
@@ -327,7 +329,7 @@
     unsigned num_evictions;
 --- src/gallium/drivers/d3d12/d3d12_screen.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_screen.cpp
-@@ -639,6 +639,7 @@
+@@ -645,6 +645,7 @@
        screen->bufmgr = nullptr;
     }
     d3d12_texture_cache_flush(screen);
@@ -335,7 +337,7 @@
     d3d12_deinit_residency(screen);
     if (screen->fence) {
        screen->fence->Release();
-@@ -1276,7 +1277,18 @@
+@@ -1387,7 +1388,18 @@
     list_inithead(&screen->texture_cache);
     screen->texture_cache_bytes = 0;
     screen->texture_cache_usecs =
@@ -352,12 +354,12 @@
 +   memset(screen->texture_heap_count, 0, sizeof(screen->texture_heap_count));
 +   screen->texture_heap_bytes =
 +      (uint64_t)CLAMP(debug_get_num_option("D3D12_TEXTURE_HEAP_MB", 256), 0, 2048) * 1024 * 1024;
+    mtx_init(&screen->pending_free_lock, mtx_plain);
+    list_inithead(&screen->pending_free_list);
  
-    list_inithead(&screen->context_list);
-    screen->context_id_count = 16;
 --- src/gallium/drivers/d3d12/d3d12_resource.cpp.orig
 +++ src/gallium/drivers/d3d12/d3d12_resource.cpp
-@@ -324,11 +324,24 @@
+@@ -336,15 +336,28 @@
        ((templ->bind & PIPE_BIND_SHARED) ? 0x80000000u : 0u);
     struct d3d12_resource_state cached_state = {};
     bool cached_has_state = false;
@@ -383,15 +385,20 @@
     if (!cacheable && getenv("D3D12_TEXTURE_CACHE_DEBUG") && templ->target != PIPE_BUFFER)
        fprintf(stderr, "[texcache] NOCACHE create %ux%u fmt=%u bind=%x heap=%d\n", templ->width0, templ->height0, (unsigned)templ->format, templ->bind, heap != nullptr);
  
-@@ -346,6 +359,7 @@
+-   do {
++   for (;;) {
+ #ifndef _GAMING_XBOX
+
+    if (heap && screen->max_feature_level == D3D_FEATURE_LEVEL_1_0_GENERIC) {
+@@ -359,6 +372,7 @@
        }
     }
  
-+   for (;;) {
++   do {
     if (d3d12_res) {
        /* reused from the texture cache */
     } else if (screen->opts12.RelaxedFormatCastingSupported) {
-@@ -361,10 +375,10 @@
+@@ -374,10 +388,10 @@
           desc.Layout,
           desc.Flags,
        };
@@ -405,7 +412,7 @@
                                                       &desc1,
                                                       D3D12_BARRIER_LAYOUT_COMMON,
                                                       nullptr,
-@@ -395,10 +409,10 @@
+@@ -408,10 +422,10 @@
     } else
  #endif
     {
@@ -419,9 +426,9 @@
                                                    &desc,
                                                    D3D12_RESOURCE_STATE_COMMON,
                                                    nullptr,
-@@ -422,8 +436,17 @@
-       }
+@@ -436,8 +450,17 @@
     }
+    } while (hres == E_OUTOFMEMORY && d3d12_screen_reclaim_one(screen));
  
 -   if (FAILED(hres))
 +      /* Placement failed: return the heap space and create a committed one. */
@@ -438,7 +445,7 @@
  
     if (screen->winsys && (templ->bind & PIPE_BIND_DISPLAY_TARGET)) {
        struct sw_winsys *winsys = screen->winsys;
-@@ -451,8 +474,10 @@
+@@ -465,8 +488,10 @@
     if (!res->bo) {
        if (cached_has_state)
           d3d12_resource_state_cleanup(&cached_state);

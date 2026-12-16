@@ -121,7 +121,7 @@ echo "=========================================="
 echo "Building ${IMAGE_NAME}-base-${TARGET_ARCH}-u${UBUNTU_VERSION}:${VERSION}"
 echo "Platform: ${PLATFORM}"
 echo "Ubuntu Version: ${UBUNTU_VERSION} (${UBUNTU_REL})"
-echo "Dockerfile: ${FILES_DIR}/linuxserver-kde.dockerfile"
+echo "Dockerfile: ${DOCKERFILE_BASE}"
 echo "=========================================="
 
 REQUIRED_FILES=(
@@ -154,14 +154,12 @@ esac
 #   docker run --privileged --rm tonistiigi/binfmt --install all
 if [[ "${HOST_NATIVE_ARCH}" != "${TARGET_ARCH}" ]]; then
   echo "Cross-architecture build detected (host: ${HOST_NATIVE_ARCH}, target: ${TARGET_ARCH})"
-  # Without a QEMU binfmt handler the first RUN step dies with
-  # "exec /bin/sh: exec format error". The builder lists a platform only when
-  # it can execute it, so check here and say what is missing. The registration
-  # lives in the Docker host's kernel and is gone after a reboot.
-  BUILDER_PLATFORMS="$(docker buildx inspect 2>/dev/null | grep -i '^Platforms:' || true)"
-  if [[ -n "${BUILDER_PLATFORMS}" && "${BUILDER_PLATFORMS}" != *"${PLATFORM}"* ]]; then
-    echo "Error: this Docker host cannot run ${PLATFORM} binaries (no QEMU emulation registered)." >&2
-    echo "Register it on the Docker host, then run this script again:" >&2
+  # BuildKit can cache the platform list across a binfmt registration.
+  # Exercise the selected builder with the same Alpine base as the real build.
+  if ! printf 'FROM alpine:3.21\nRUN uname -m\n' | docker buildx build \
+      --platform "${PLATFORM}" --no-cache --progress=plain --output type=cacheonly -; then
+    echo "Cannot complete the ${PLATFORM} execution check. See the BuildKit error above." >&2
+    echo "For an exec format error, register QEMU on the Docker host and retry:" >&2
     echo "  docker run --privileged --rm tonistiigi/binfmt --install ${TARGET_ARCH}" >&2
     exit 1
   fi
