@@ -30,14 +30,32 @@ if [ -z "${HOST_DOCKER}" ]; then
     exit 1
 fi
 
-# Detect container name
-REAL_CONTAINER_NAME=$(docker -H "unix://${HOST_DOCKER}" ps --format '{{.Names}}' | head -1)
-if [ -z "${REAL_CONTAINER_NAME}" ]; then
-    REAL_CONTAINER_NAME=$(docker -H "unix://${HOST_DOCKER}" ps --filter "name=${CONTAINER_NAME}" --format '{{.Names}}' | head -1)
+# Detect this container by exact name first, then by its configured hostname.
+# (Not the first running container of the host: other containers may be running.)
+DOCKER_CMD=(docker -H "unix://${HOST_DOCKER}")
+REAL_CONTAINER_NAME=$("${DOCKER_CMD[@]}" ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Names}}' | head -1)
+if [[ -z "${REAL_CONTAINER_NAME}" ]]; then
+    while IFS= read -r candidate; do
+        candidate_hostname=$("${DOCKER_CMD[@]}" inspect --format '{{.Config.Hostname}}' "${candidate}" 2>/dev/null || true)
+        if [[ "${candidate_hostname}" == "${HOSTNAME}" ]]; then
+            REAL_CONTAINER_NAME=$("${DOCKER_CMD[@]}" inspect --format '{{.Name}}' "${candidate}")
+            REAL_CONTAINER_NAME=${REAL_CONTAINER_NAME#/}
+            break
+        fi
+    done < <("${DOCKER_CMD[@]}" ps -q)
 fi
 
 if [ -z "${REAL_CONTAINER_NAME}" ]; then
     kdialog --error "Could not detect container name." --title "Container Stop" 2>/dev/null
+    exit 1
+fi
+
+# Hostnames can be shared between containers. Prove that the container found is the one this script runs in:
+# both must be in the same PID namespace.
+TARGET_PID_NS=$("${DOCKER_CMD[@]}" exec "${REAL_CONTAINER_NAME}" readlink /proc/self/ns/pid 2>/dev/null || true)
+if [[ -z "${TARGET_PID_NS}" || "${TARGET_PID_NS}" != "$(readlink /proc/self/ns/pid)" ]]; then
+    kdialog --error "Container '${REAL_CONTAINER_NAME}' is not this container. The operation was cancelled." --title "Container Stop" 2>/dev/null || \
+        echo "ERROR: Container '${REAL_CONTAINER_NAME}' is not this container." >&2
     exit 1
 fi
 

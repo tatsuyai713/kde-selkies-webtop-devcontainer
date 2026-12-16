@@ -263,6 +263,25 @@ PORT_ATTRIBUTES_JSON="    \"3000\": {
       \"onAutoForward\": \"ignore\"
     }"
 
+# Helpers run when VS Code attaches (postAttachCommand): share the host's Codex login and install the host's
+# extensions in dependency order. They are reached through the host home mounted in the container, so they are
+# used only when this repository is below \$HOME.
+POST_ATTACH_JSON=""
+case "${CURRENT_SCRIPT_DIR}/" in
+    "${HOME}/"*)
+        cp files/devcontainer/extensions.sh files/devcontainer/credentials.sh .devcontainer/
+        DEVCONTAINER_DIR_IN_CONTAINER="${WORKSPACE_FOLDER}/${CURRENT_SCRIPT_DIR#"${HOME}/"}/.devcontainer"
+        POST_ATTACH_JSON="  \"postAttachCommand\": [\"bash\", \"-c\", \"bash '${DEVCONTAINER_DIR_IN_CONTAINER}/credentials.sh'; bash '${DEVCONTAINER_DIR_IN_CONTAINER}/extensions.sh' install\"],"
+        ;;
+esac
+# Claude Code replaces its credential file when it refreshes the token, so a link would break. Point it at the
+# host's directory instead: only the login is shared, settings and history stay in the container.
+CLAUDE_ENV_JSON=""
+if [ -d "${HOME}/.claude" ]; then
+    CLAUDE_ENV_JSON=",
+    \"CLAUDE_SECURESTORAGE_CONFIG_DIR\": \"${WORKSPACE_FOLDER}/.claude\""
+fi
+
 # devcontainer.json
 cat > .devcontainer/devcontainer.json << EOF
 {
@@ -305,8 +324,9 @@ ${PORT_ATTRIBUTES_JSON}
   "updateRemoteUserUID": false,
   "remoteEnv": {
     "USER": "${CURRENT_USER}",
-    "HOME": "/home/${CURRENT_USER}"
+    "HOME": "/home/${CURRENT_USER}"${CLAUDE_ENV_JSON}
   },
+${POST_ATTACH_JSON}
 EOF
     # Add GPU hostRequirements if Docker GPU attachment or NVIDIA encoding is requested
     if [ -n "${DOCKER_GPUS}" ] || [ "${ENCODER}" = "nvidia" ] || [ "${ENCODER}" = "nvidia-wsl" ]; then
@@ -556,6 +576,9 @@ echo "  - .devcontainer/docker-compose.override.yml"
 echo "  - .devcontainer/initialize.sh"
 echo "  - .devcontainer/.env"
 echo "  - .devcontainer/README.md"
+if [ -n "${POST_ATTACH_JSON}" ]; then
+    echo "  - .devcontainer/credentials.sh, .devcontainer/extensions.sh (run when VS Code attaches)"
+fi
 echo "  - .env (for docker-compose)"
 echo ""
 echo "Configuration summary:"
@@ -637,3 +660,8 @@ echo "  3) Type and run: Dev Containers: Reopen in Container"
 echo "     (or select 'Dev Containers: Reopen in Container')"
 echo ""
 echo "Tip: You can also click the green >< icon in the lower-left corner and choose 'Reopen in Container'."
+
+# Optionally register the host's VS Code extensions; they are installed when the Dev Container is attached.
+if [ -n "${POST_ATTACH_JSON}" ]; then
+    bash .devcontainer/extensions.sh configure || echo "Could not save the extension setting." >&2
+fi

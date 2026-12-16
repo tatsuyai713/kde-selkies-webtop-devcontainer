@@ -121,6 +121,13 @@
 # 3. ブラウザから https://localhost:<表示されたポート> でデスクトップにアクセス
 ```
 
+このリポジトリがホームディレクトリの下にある場合、生成される設定は、VS Code が接続するたびに次の 2 つを実行します（`postAttachCommand`）。
+
+- `credentials.sh` は、ホストの Codex のログイン（`~/.codex/auth.json`）をコンテナと共有します。ホストに `~/.claude` があれば、コンテナの Claude Code もホストのログインを使います（`CLAUDE_SECURESTORAGE_CONFIG_DIR`）。設定と履歴はコンテナ側に残ります。
+- `extensions.sh install` は、ホストの VS Code 拡張機能のうちコンテナに無いものを、依存する拡張機能から順に導入します。ホストの拡張機能を登録するかどうかは `create-devcontainer-config.sh` の最後に尋ねます。あとから変えるときは `bash .devcontainer/extensions.sh configure` を実行します。
+
+Web ログインのパスワードは、PBKDF2-HMAC-SHA256（600000 回）のハッシュとランダムなセッション鍵として `/etc/web-auth.json` に保存します。この変更より前にビルドしたイメージは、既存のハッシュのまま使えます。
+
 ---
 
 ## 目次

@@ -4,9 +4,9 @@ import hashlib
 import hmac
 import http.server
 import json
-import os
 import secrets
 import time
+from urllib.parse import parse_qs
 
 PORT = 6060
 SESSION_TTL = 24 * 3600
@@ -20,6 +20,8 @@ def load_auth():
     return {
         "user": data["user"],
         "salt": data["salt"],
+        # Absent in files written by the former single SHA-256 scheme.
+        "iterations": data.get("iterations"),
         "pw_hash": data["pw_hash"],
         "secret": data["secret"],
     }
@@ -29,7 +31,11 @@ AUTH = load_auth()
 
 
 def hash_pw(pw: str) -> str:
-    return hashlib.sha256((pw + AUTH["salt"]).encode()).hexdigest()
+    if AUTH["iterations"] is None:
+        return hashlib.sha256((pw + AUTH["salt"]).encode()).hexdigest()
+    return hashlib.pbkdf2_hmac(
+        "sha256", pw.encode(), AUTH["salt"].encode(), int(AUTH["iterations"])
+    ).hex()
 
 
 def sign_session(user: str) -> str:
@@ -96,12 +102,20 @@ button:hover {{ transform: translateY(-1px); }}
     {msg_html}
     <form method="POST" action="{AUTH_PATH}/login">
       <label>Username</label>
-      <input type="text" name="username" autofocus required>
+      <input type="text" name="username" autocomplete="username" autofocus required>
       <div style="height:12px;"></div>
       <label>Password</label>
-      <input type="password" name="password" required>
+      <input type="password" name="password" autocomplete="current-password" enterkeyhint="go" required>
       <button type="submit">Continue</button>
     </form>
+    <script>
+      const password = document.querySelector('input[name="password"]');
+      password.addEventListener('keydown', event => {{
+        if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        if (!event.repeat) password.form.requestSubmit();
+      }});
+    </script>
   </div>
 </body></html>""".encode()
 
@@ -137,10 +151,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _handle_login(self):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length).decode()
-        fields = dict(part.split("=", 1) for part in body.split("&") if "=" in part)
-        username = fields.get("username", "")
-        password = fields.get("password", "")
-        if username == AUTH["user"] and hash_pw(password) == AUTH["pw_hash"]:
+        fields = parse_qs(body, keep_blank_values=True)
+        username = fields.get("username", [""])[0]
+        password = fields.get("password", [""])[0]
+        if username == AUTH["user"] and hmac.compare_digest(hash_pw(password), AUTH["pw_hash"]):
             token = sign_session(username)
             self.send_response(302)
             self.send_header("Set-Cookie", f"{COOKIE_NAME}={token}; HttpOnly; Path=/; SameSite=Lax")

@@ -121,6 +121,13 @@ sudo modprobe vgem                        # Virtual DRM render node (also offere
 # 3. Access the desktop at https://localhost:<displayed-port>
 ```
 
+When this repository is below your home directory, the generated configuration also runs two helpers each time VS Code attaches (`postAttachCommand`):
+
+- `credentials.sh` shares the host's Codex login (`~/.codex/auth.json`) with the container. If `~/.claude` exists on the host, Claude Code in the container uses the host's login as well (`CLAUDE_SECURESTORAGE_CONFIG_DIR`); settings and history stay in the container.
+- `extensions.sh install` installs the host's VS Code extensions that are missing in the container, dependencies first. `create-devcontainer-config.sh` asks at its end whether to register the host's extensions; run `bash .devcontainer/extensions.sh configure` to change the answer later.
+
+The web login stores the password as a PBKDF2-HMAC-SHA256 hash (600000 iterations) with a random session key in `/etc/web-auth.json`. Images built before this change keep working with their existing hash.
+
 ---
 
 ## Table of Contents
